@@ -273,6 +273,117 @@ function toFrontBill(b) {
   return { id: b.id, accountId: b.account_id, recordType: b.record_type, billReference: b.bill_reference, periodStart: b.period_start, periodEnd: b.period_end, recordDate: b.record_date, consumptionKwh: b.consumption_kwh, unitsPurchased: b.units_purchased, amountKes: b.amount_kes, dueDate: b.due_date, source: b.source, statementFileName: b.statement_file_name, hasStatement: Boolean(b.statement_storage_id || b.statement_path), status: b.status, notes: b.notes || '', importedAt: b.imported_at, verifiedAt: b.verified_at };
 }
 
+
+// Add or confirm a facility's shared meter mapping.
+
+// Confirm Student Centre's Soweto meter mapping and update related live records.
+app.post('/api/campus/mappings/student-centre', async (req, res) => {
+  try {
+    const groupId = 'mg-soweto-17400755';
+    const facilityId = 'student-centre';
+
+    const group = await one('campus_meter_groups', { id: groupId });
+    if (!group) {
+      return res.status(404).json({ error: 'Soweto meter group not found.' });
+    }
+
+    const facility = await one('facilities', { id: facilityId });
+    if (!facility) {
+      return res.status(404).json({ error: 'Student Centre facility not found.' });
+    }
+
+    const mappingNotes =
+      'Student Centre assigned to Soweto shared meter account 17400755 by user confirmation.';
+
+    const groupNotes =
+      'Confirmed shared meter account 17400755. Includes Hostels G, H, J, Soweto Kitchen, Student Centre and Lecture Theatres 1-3. Historical portfolio consumption and bill amounts remain aggregate values and are not separately allocated to individual facilities.';
+
+    const portfolioNotes =
+      'Student Centre is confirmed as part of shared meter account 17400755. This is an aggregate historical meter/portfolio value and cannot be separately attributed to Student Centre.';
+
+    // Keep the facility-to-meter mapping.
+    await dbCollection('campus_meter_group_facilities').updateOne(
+      { group_id: groupId, facility_id: facilityId },
+      {
+        $set: {
+          mapping_status: 'User mapped',
+          notes: mappingNotes
+        }
+      },
+      { upsert: true }
+    );
+
+    // Update the shared meter group description.
+    await dbCollection('campus_meter_groups').updateOne(
+      { id: groupId },
+      {
+        $set: {
+          label: 'Soweto I / Hostels G, H, J / Soweto Kitchen / Student Centre / Lecture Theatres 1-3',
+          notes: groupNotes
+        }
+      }
+    );
+
+    // Update Student Centre's facility information.
+    await dbCollection('facilities').updateOne(
+      { id: facilityId },
+      {
+        $set: {
+          group_name: 'Soweto I shared meter (17400755)',
+          note: 'Mapped to Soweto shared meter account 17400755 by user confirmation. Individual historical consumption is not separately available.'
+        }
+      }
+    );
+
+    // Associate Student Centre equipment with the shared meter.
+    const loadsResult = await dbCollection('reported_loads').updateMany(
+      { facility_id: facilityId },
+      {
+        $set: {
+          group_id: groupId,
+          notes: mappingNotes
+        }
+      }
+    );
+
+    // Update notes on historical Soweto aggregate records only.
+    // Do not change their consumption or bill values.
+    const portfolioResult = await dbCollection('campus_energy_records').updateMany(
+      {
+        group_id: groupId,
+        id: /^portfolio-soweto-i-(kwh|kes)-2026-/
+      },
+      { $set: { notes: portfolioNotes } }
+    );
+
+    // Update the Soweto data-quality note if the record exists.
+    await dbCollection('campus_energy_records').updateOne(
+      { id: 'portfolio-quality-soweto-i' },
+      {
+        $set: {
+          notes: 'Student Centre mapping to account 17400755 has been confirmed by the user. Retain the aggregate historical Soweto I series. Individual facility consumption and cost allocations cannot be inferred from these aggregate values.'
+        }
+      }
+    );
+
+    res.json({
+      status: 'success',
+      groupId,
+      facilityId,
+      equipmentRecordsUpdated: loadsResult.modifiedCount,
+      historicalRecordsUpdated: portfolioResult.modifiedCount,
+      message: 'Student Centre mapping and related Soweto records updated.'
+    });
+  } catch (err) {
+    console.error('Student Centre meter mapping failed:', err);
+    res.status(500).json({
+      error: 'Unable to update Student Centre meter mapping.'
+    });
+  }
+});
+
+
+
 // Get the complete workspace state expected by the current WattWiz frontend.
 app.get('/api/state', async (req, res) => {
   try {
